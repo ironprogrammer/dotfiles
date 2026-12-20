@@ -1,0 +1,75 @@
+#!/bin/zsh
+# Capture a downscaled PNG an agent can read.
+# Grabs the target app's main window by id, so it works even when the window
+# is buried under other windows. No focus change, no Accessibility permission.
+#
+# Usage: grab-screen [-s] [-a APP] [-w WIDTH] [-o PATH]
+#   -s  capture the whole screen instead of a single window
+#   -a  app to capture (default "Bitwig Studio")
+#   -w  output width in pixels (default 1600)
+#   -o  output path (default /tmp/claude-grab-screen.png)
+set -e
+
+APP="Bitwig Studio"
+width=1600
+out="/tmp/claude-grab-screen.png"
+whole=0
+
+while getopts "sa:w:o:" opt; do
+	case $opt in
+		s) whole=1 ;;
+		a) APP=$OPTARG ;;
+		w) width=$OPTARG ;;
+		o) out=$OPTARG ;;
+		*) echo "usage: grab-screen [-s] [-a APP] [-w WIDTH] [-o PATH]" >&2; exit 2 ;;
+	esac
+done
+
+# Largest normal (layer 0) window belonging to the app, by CGWindowID.
+# Prints nothing if the app has no such window.
+find_window() {
+	osascript -l JavaScript - "$1" <<'JXA'
+function run(argv) {
+	ObjC.import("CoreGraphics");
+	ObjC.import("Foundation");
+	var target = argv[0].toLowerCase();
+	var list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0));
+	var bestId = "", bestArea = 0;
+	for (var i = 0; i < list.count; i++) {
+		var w = list.objectAtIndex(i);
+		var owner = ObjC.unwrap(w.objectForKey("kCGWindowOwnerName")) || "";
+		if (owner.toLowerCase().indexOf(target) < 0) continue;
+		if (ObjC.unwrap(w.objectForKey("kCGWindowLayer")) !== 0) continue;
+		var b = ObjC.deepUnwrap(w.objectForKey("kCGWindowBounds")) || {};
+		var area = (b.Width || 0) * (b.Height || 0);
+		if (area > bestArea) {
+			bestArea = area;
+			bestId = ObjC.unwrap(w.objectForKey("kCGWindowNumber"));
+		}
+	}
+	return bestId;
+}
+JXA
+}
+
+capture() {
+	if ! screencapture -x -o "$@" -t png "$out" 2>/dev/null; then
+		echo "capture failed: grant Screen Recording to whatever is running this (System Settings > Privacy & Security > Screen & System Audio Recording), then quit and reopen it" >&2
+		exit 1
+	fi
+}
+
+if (( whole )); then
+	capture
+else
+	wid=$(find_window "$APP")
+	if [[ -z "$wid" ]]; then
+		echo "no open window found for \"$APP\", capturing the whole screen instead" >&2
+		capture
+	else
+		capture -l "$wid"
+	fi
+fi
+
+sips --resampleWidth "$width" "$out" >/dev/null
+echo "$out"
